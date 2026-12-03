@@ -1,0 +1,1006 @@
+
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Mosquito Hunter</title>
+
+<style>
+*{box-sizing:border-box}
+body{
+ margin:0;
+ background:#101827;
+ color:white;
+ font-family:Arial,sans-serif;
+ overflow:hidden;
+}
+#game{
+ width:100vw;
+ height:100dvh;
+ position:relative;
+ background:#182b42;
+}
+canvas{
+ width:100%;
+ height:100%;
+ display:block;
+ touch-action:none;
+}
+.hud{
+ position:absolute;
+ top:12px;
+ left:12px;
+ right:12px;
+ display:flex;
+ justify-content:space-between;
+ pointer-events:none;
+}
+.stat{
+ background:#071426dd;
+ padding:9px 13px;
+ border-radius:12px;
+ font-weight:bold;
+}
+.stat small{
+ display:block;
+ font-size:10px;
+ color:#b4c8dc;
+}
+#sound{
+ pointer-events:auto;
+ border:0;
+ border-radius:10px;
+ padding:8px;
+}
+.overlay{
+ position:absolute;
+ inset:0;
+ background:#071225dd;
+ display:grid;
+ place-items:center;
+ padding:15px;
+}
+.panel{
+ width:min(92%,400px);
+ background:#203957;
+ border:1px solid #ffffff44;
+ border-radius:22px;
+ padding:25px;
+ text-align:center;
+}
+.logo{
+ font-size:38px;
+ font-weight:1000;
+ color:#ffda83;
+}
+p{
+ color:#d6e4f5;
+ line-height:1.5;
+}
+button.primary{
+ border:0;
+ border-radius:12px;
+ padding:14px 25px;
+ background:linear-gradient(135deg,#ffe08a,#ffad4d);
+ font-size:17px;
+ font-weight:bold;
+}
+.hidden{display:none}
+.hint{
+ position:absolute;
+ bottom:12px;
+ left:50%;
+ transform:translateX(-50%);
+ background:#071426dd;
+ padding:9px 14px;
+ border-radius:20px;
+ font-size:12px;
+ white-space:nowrap;
+ pointer-events:none;
+}
+#toast{
+ position:absolute;
+ top:75px;
+ left:50%;
+ transform:translateX(-50%);
+ background:#071426;
+ padding:10px 17px;
+ border-radius:20px;
+ opacity:0;
+ pointer-events:none;
+}
+#toast.show{opacity:1}
+</style>
+</head>
+
+<body>
+
+<div id="game">
+
+<canvas id="canvas"></canvas>
+
+<div class="hud">
+ <div class="stat">
+  <small>LEVEL</small>
+  <span id="level">1</span>
+ </div>
+
+ <div class="stat">
+  <small>SCORE</small>
+  <span id="score">0</span>
+ </div>
+
+ <div class="stat">
+  <small>REMAINING</small>
+  <span id="remaining">5</span>
+ </div>
+
+ <button id="sound">🔊</button>
+</div>
+
+<div id="toast">MOSQUITO DOWN! 🎯</div>
+
+<div class="hint">☝️ Hold = Aim | Release = Fire</div>
+
+<div class="overlay" id="start">
+ <div class="panel">
+  <div class="logo">MOSQUITO<br>HUNTER 🦟</div>
+
+  <p>सोते हुए आदमी की Laser Gun से मच्छरों का शिकार करो!</p>
+
+  <p>
+   ☝️ उंगली रखकर निशाना लगाओ।<br>
+   🔴 उंगली हटाते ही लेजर फायर होगी।
+  </p>
+
+  <button class="primary" id="play">START GAME</button>
+ </div>
+</div>
+
+<div class="overlay hidden" id="end">
+ <div class="panel">
+  <div class="logo" id="endTitle">LEVEL CLEAR!</div>
+
+  <p id="endText"></p>
+
+  <p>Score: <b id="finalScore">0</b></p>
+
+  <button class="primary" id="next">NEXT LEVEL</button>
+ </div>
+</div>
+
+</div>
+
+<!-- AUDIO FILES -->
+<audio id="bgMusic" src="jjmm.mp3" loop preload="auto"></audio>
+<audio id="hitMusic" src="jjj.mp3" preload="auto"></audio>
+
+<script>
+(()=>{
+"use strict";
+
+const canvas=document.getElementById("canvas");
+const ctx=canvas.getContext("2d");
+const $=id=>document.getElementById(id);
+
+const bgMusic=$("bgMusic");
+const hitMusic=$("hitMusic");
+
+const W=1000,H=650;
+
+let level=1;
+let score=0;
+let goal=5;
+let killed=0;
+let active=false;
+
+let mosquito=null;
+let particles=[];
+let aiming=false;
+
+let aim={x:850,y:200};
+let firedLaser=null;
+
+let sound=true;
+let audio=null;
+let last=0;
+
+let finishTimer=null;
+let toastTimer=null;
+let respawnTimer=null;
+
+/* AUDIO SETTINGS */
+
+bgMusic.loop=true;
+bgMusic.volume=.45;
+hitMusic.volume=.85;
+
+function stopBackgroundMusic(){
+ bgMusic.pause();
+}
+
+function playBackgroundMusic(){
+
+ if(!sound||!active||!mosquito)return;
+
+ if(bgMusic.paused){
+  bgMusic.play().catch(()=>{});
+ }
+}
+
+function stopHitMusic(){
+ hitMusic.pause();
+ hitMusic.currentTime=0;
+}
+
+function playHitMusic(){
+
+ if(!sound)return;
+
+ stopHitMusic();
+
+ hitMusic.currentTime=0;
+ hitMusic.play().catch(()=>{});
+
+ // Hit music maximum 2 seconds
+ setTimeout(()=>{
+  hitMusic.pause();
+  hitMusic.currentTime=0;
+ },2000);
+}
+
+function beep(freq=500){
+
+ if(!sound)return;
+
+ try{
+
+  audio ||= new(window.AudioContext||window.webkitAudioContext)();
+
+  if(audio.state==="suspended")audio.resume();
+
+  const o=audio.createOscillator();
+  const g=audio.createGain();
+
+  o.frequency.value=freq;
+  g.gain.value=.025;
+
+  o.connect(g);
+  g.connect(audio.destination);
+
+  o.start();
+
+  g.gain.exponentialRampToValueAtTime(
+   .001,
+   audio.currentTime+.13
+  );
+
+  o.stop(audio.currentTime+.13);
+
+ }catch(e){}
+}
+
+/* CANVAS */
+
+function resize(){
+
+ const d=Math.min(window.devicePixelRatio||1,2);
+
+ canvas.width=W*d;
+ canvas.height=H*d;
+
+ ctx.setTransform(d,0,0,d,0,0);
+}
+
+resize();
+window.addEventListener("resize",resize);
+
+function rounded(x,y,w,h,r,color){
+
+ ctx.fillStyle=color;
+ ctx.beginPath();
+ ctx.roundRect(x,y,w,h,r);
+ ctx.fill();
+}
+
+/* ROOM */
+
+function drawRoom(){
+
+ const bg=ctx.createLinearGradient(0,0,0,H);
+
+ bg.addColorStop(0,"#182e4c");
+ bg.addColorStop(.65,"#41556b");
+ bg.addColorStop(.66,"#6c5143");
+ bg.addColorStop(1,"#302934");
+
+ ctx.fillStyle=bg;
+ ctx.fillRect(0,0,W,H);
+
+ rounded(55,65,200,195,8,"#10213b");
+
+ ctx.fillStyle="#a8d4eb";
+
+ ctx.beginPath();
+ ctx.arc(205,112,25,0,Math.PI*2);
+ ctx.fill();
+
+ ctx.strokeStyle="#829bb0";
+ ctx.lineWidth=7;
+ ctx.strokeRect(55,65,200,195);
+
+ ctx.beginPath();
+ ctx.moveTo(155,65);
+ ctx.lineTo(155,260);
+ ctx.moveTo(55,160);
+ ctx.lineTo(255,160);
+ ctx.stroke();
+
+ rounded(760,100,155,150,8,"#6a4c48");
+ rounded(770,110,135,130,5,"#e9c68e");
+
+ ctx.fillStyle="#b36b54";
+
+ ctx.beginPath();
+ ctx.arc(838,175,35,0,Math.PI*2);
+ ctx.fill();
+
+ rounded(85,425,825,135,25,"#493e48");
+ rounded(105,445,780,90,20,"#b75d67");
+
+ rounded(115,405,210,85,22,"#e9d6c7");
+ rounded(130,400,195,80,20,"#f2ddc9");
+
+ drawMan();
+
+ ctx.fillStyle="#392e35";
+ ctx.fillRect(125,550,24,45);
+ ctx.fillRect(850,550,24,45);
+}
+
+/* SLEEPING MAN */
+
+function drawMan(){
+
+ ctx.fillStyle="#273d61";
+
+ ctx.beginPath();
+ ctx.ellipse(480,480,225,55,0,0,Math.PI*2);
+ ctx.fill();
+
+ rounded(320,398,55,45,12,"#c98969");
+
+ ctx.fillStyle="#dca17d";
+
+ ctx.beginPath();
+ ctx.ellipse(305,405,67,54,0,0,Math.PI*2);
+ ctx.fill();
+
+ ctx.fillStyle="#29252b";
+
+ ctx.beginPath();
+ ctx.arc(300,390,61,Math.PI,Math.PI*2);
+ ctx.fill();
+
+ ctx.fillRect(242,388,17,26);
+
+ ctx.strokeStyle="#b8b5ae";
+ ctx.lineWidth=5;
+
+ ctx.beginPath();
+ ctx.arc(280,376,40,3.4,5.2);
+ ctx.stroke();
+
+ ctx.fillStyle="#dca17d";
+
+ ctx.beginPath();
+ ctx.arc(365,410,12,0,Math.PI*2);
+ ctx.fill();
+
+ ctx.strokeStyle="#543b37";
+ ctx.lineWidth=4;
+
+ ctx.beginPath();
+ ctx.moveTo(315,413);
+ ctx.quadraticCurveTo(327,422,339,413);
+ ctx.stroke();
+
+ ctx.strokeStyle="#9e6754";
+ ctx.lineWidth=3;
+
+ ctx.beginPath();
+ ctx.moveTo(350,410);
+ ctx.lineTo(357,422);
+ ctx.stroke();
+
+ ctx.fillStyle="#342b2a";
+
+ ctx.beginPath();
+ ctx.ellipse(345,432,17,6,0,0,Math.PI*2);
+ ctx.ellipse(365,432,14,5,0,0,Math.PI*2);
+ ctx.fill();
+
+ ctx.fillStyle="#e6efff";
+ ctx.font="bold 32px Arial";
+ ctx.fillText("Z",390,330);
+
+ ctx.font="bold 20px Arial";
+ ctx.fillText("z",420,302);
+
+ ctx.strokeStyle="#dca17d";
+ ctx.lineWidth=25;
+ ctx.lineCap="round";
+
+ ctx.beginPath();
+ ctx.moveTo(520,465);
+ ctx.quadraticCurveTo(575,515,625,490);
+ ctx.stroke();
+
+ ctx.fillStyle="#dca17d";
+
+ ctx.beginPath();
+ ctx.arc(625,490,17,0,Math.PI*2);
+ ctx.fill();
+
+ ctx.save();
+ ctx.translate(640,486);
+ ctx.rotate(-.18);
+
+ rounded(-10,-13,65,25,6,"#303d4b");
+ rounded(25,-8,35,15,4,"#172330");
+ rounded(2,8,18,32,5,"#455567");
+
+ ctx.fillStyle="#ff454f";
+
+ ctx.beginPath();
+ ctx.arc(54,-1,5,0,Math.PI*2);
+ ctx.fill();
+
+ ctx.restore();
+}
+
+function gunOrigin(){
+ return {x:694,y:478};
+}
+
+/* MOSQUITO SPEED */
+
+function newMosquito(){
+
+ return {
+  x:150+Math.random()*700,
+  y:100+Math.random()*260,
+
+  vx:(Math.random()>.5?1:-1)*3.5,
+  vy:(Math.random()-.5)*3.2,
+
+  wing:0,
+  turn:0
+ };
+}
+
+/* DRAW MOSQUITO */
+
+function drawMosquito(m){
+
+ if(!m)return;
+
+ ctx.save();
+ ctx.translate(m.x,m.y);
+
+ const flap=Math.sin(m.wing)*10;
+
+ ctx.fillStyle="#d8f4ffbb";
+
+ ctx.beginPath();
+
+ ctx.ellipse(-5,-9+flap*.2,7,14,-.5,0,Math.PI*2);
+ ctx.ellipse(5,-9-flap*.2,7,14,.5,0,Math.PI*2);
+
+ ctx.fill();
+
+ ctx.strokeStyle="#1b2631";
+ ctx.lineWidth=2;
+
+ ctx.beginPath();
+
+ ctx.moveTo(-5,3);
+ ctx.lineTo(-18,16);
+
+ ctx.moveTo(0,5);
+ ctx.lineTo(-5,20);
+
+ ctx.moveTo(5,5);
+ ctx.lineTo(15,17);
+
+ ctx.stroke();
+
+ ctx.fillStyle="#253442";
+
+ ctx.beginPath();
+ ctx.ellipse(0,0,12,7,0,0,Math.PI*2);
+ ctx.fill();
+
+ ctx.fillStyle="#8fb2c3";
+
+ ctx.beginPath();
+ ctx.arc(10,-1,5,0,Math.PI*2);
+ ctx.fill();
+
+ ctx.fillStyle="#ff5365";
+
+ ctx.beginPath();
+ ctx.arc(12,-2,2,0,Math.PI*2);
+ ctx.fill();
+
+ ctx.strokeStyle="#b9dbe8";
+
+ ctx.beginPath();
+ ctx.moveTo(14,0);
+ ctx.lineTo(25,-3);
+ ctx.stroke();
+
+ ctx.restore();
+}
+
+/* LASER */
+
+function laserEnd(){
+
+ const o=gunOrigin();
+
+ const dx=aim.x-o.x;
+ const dy=aim.y-o.y;
+
+ const len=Math.hypot(dx,dy)||1;
+
+ return {
+  x:o.x+dx/len*1250,
+  y:o.y+dy/len*1250
+ };
+}
+
+function distanceToBeam(px,py){
+
+ const o=gunOrigin();
+ const e=laserEnd();
+
+ const dx=e.x-o.x;
+ const dy=e.y-o.y;
+
+ const len2=dx*dx+dy*dy;
+
+ let t=((px-o.x)*dx+(py-o.y)*dy)/len2;
+
+ t=Math.max(0,Math.min(1,t));
+
+ return Math.hypot(
+  px-(o.x+t*dx),
+  py-(o.y+t*dy)
+ );
+}
+
+/* GAME UPDATE */
+
+function update(dt){
+
+ if(mosquito){
+
+  const m=mosquito;
+
+  m.wing+=dt*.035;
+  m.turn-=dt;
+
+  if(m.turn<=0){
+
+   m.vx+=(Math.random()-.5)*.65;
+   m.vy+=(Math.random()-.5)*.65;
+
+   m.turn=500+Math.random()*700;
+  }
+
+  const speed=Math.hypot(m.vx,m.vy);
+  const max=4.0+level*.25;
+
+  if(speed>max){
+
+   m.vx=m.vx/speed*max;
+   m.vy=m.vy/speed*max;
+  }
+
+  m.x+=m.vx*dt*.045;
+  m.y+=m.vy*dt*.045;
+
+  if(m.x<30||m.x>970)m.vx*=-1;
+  if(m.y<90||m.y>370)m.vy*=-1;
+ }
+
+ particles.forEach(p=>{
+
+  p.x+=p.vx*dt*.04;
+  p.y+=p.vy*dt*.04;
+  p.life-=dt;
+
+ });
+
+ particles=particles.filter(p=>p.life>0);
+
+ if(firedLaser){
+
+  firedLaser.life-=dt;
+
+  if(firedLaser.life<=0){
+   firedLaser=null;
+  }
+ }
+}
+
+/* MOSQUITO HIT */
+
+function killMosquito(){
+
+ if(!mosquito||!active)return;
+
+ const x=mosquito.x;
+ const y=mosquito.y;
+
+ // Mosquito disappears immediately
+ mosquito=null;
+
+ killed++;
+ score+=100;
+
+ $("score").textContent=score;
+ $("remaining").textContent=goal-killed;
+
+ // Stop background music
+ stopBackgroundMusic();
+
+ // Play hit sound for 2 seconds
+ playHitMusic();
+
+ beep(950);
+
+ // Hit particles
+ for(let i=0;i<18;i++){
+
+  particles.push({
+   x,y,
+   vx:(Math.random()-.5)*9,
+   vy:(Math.random()-.5)*9,
+   life:500
+  });
+
+ }
+
+ $("toast").textContent="MOSQUITO DOWN! 🎯";
+ $("toast").classList.add("show");
+
+ clearTimeout(toastTimer);
+
+ toastTimer=setTimeout(()=>{
+  $("toast").classList.remove("show");
+ },1000);
+
+ // Wait 2 seconds, then bring next mosquito
+ clearTimeout(respawnTimer);
+
+ respawnTimer=setTimeout(()=>{
+
+  if(!active)return;
+
+  // All mosquitoes completed
+  if(killed>=goal){
+
+   finish(true);
+   return;
+  }
+
+  // New mosquito appears
+  mosquito=newMosquito();
+
+  // Background music starts again
+  playBackgroundMusic();
+
+ },2000);
+}
+
+/* FIRE LASER */
+
+function releaseShot(){
+
+ if(!aiming||!active)return;
+
+ aiming=false;
+
+ beep(850);
+
+ const o=gunOrigin();
+ const e=laserEnd();
+
+ firedLaser={
+  x1:o.x,
+  y1:o.y,
+  x2:e.x,
+  y2:e.y,
+  life:130
+ };
+
+ if(mosquito&&distanceToBeam(mosquito.x,mosquito.y)<16){
+
+  killMosquito();
+ }
+}
+
+/* LEVEL FINISH */
+
+function finish(win){
+
+ if(!active)return;
+
+ active=false;
+ aiming=false;
+
+ stopBackgroundMusic();
+ stopHitMusic();
+
+ $("end").classList.remove("hidden");
+
+ $("endTitle").textContent=win
+  ?"LEVEL CLEAR! 🏆"
+  :"GAME OVER";
+
+ $("endText").textContent=win
+  ?"शानदार! सारे मच्छर खत्म कर दिए!"
+  :"अगली बार और अच्छा निशाना लगाना!";
+
+ $("finalScore").textContent=score;
+
+ $("next").textContent=win
+  ?"NEXT LEVEL"
+  :"RETRY";
+}
+
+/* LASER DRAW */
+
+function drawLaser(){
+
+ const o=gunOrigin();
+
+ if(aiming){
+
+  const e=laserEnd();
+
+  ctx.save();
+
+  ctx.strokeStyle="#ff303f";
+  ctx.shadowColor="#ff1744";
+  ctx.shadowBlur=15;
+  ctx.globalAlpha=.65;
+  ctx.lineWidth=3;
+
+  ctx.beginPath();
+  ctx.moveTo(o.x,o.y);
+  ctx.lineTo(e.x,e.y);
+  ctx.stroke();
+
+  ctx.fillStyle="#ff4455";
+
+  ctx.beginPath();
+  ctx.arc(aim.x,aim.y,7,0,Math.PI*2);
+  ctx.fill();
+
+  ctx.restore();
+ }
+
+ if(firedLaser){
+
+  ctx.save();
+
+  ctx.globalAlpha=firedLaser.life/130;
+
+  ctx.strokeStyle="#ff203f";
+  ctx.shadowColor="#ff1744";
+  ctx.shadowBlur=25;
+  ctx.lineWidth=8;
+
+  ctx.beginPath();
+  ctx.moveTo(firedLaser.x1,firedLaser.y1);
+  ctx.lineTo(firedLaser.x2,firedLaser.y2);
+  ctx.stroke();
+
+  ctx.strokeStyle="white";
+  ctx.lineWidth=2;
+
+  ctx.beginPath();
+  ctx.moveTo(firedLaser.x1,firedLaser.y1);
+  ctx.lineTo(firedLaser.x2,firedLaser.y2);
+  ctx.stroke();
+
+  ctx.restore();
+ }
+}
+
+/* DRAW GAME */
+
+function draw(){
+
+ drawRoom();
+
+ drawLaser();
+
+ if(mosquito){
+  drawMosquito(mosquito);
+ }
+
+ particles.forEach(p=>{
+
+  ctx.globalAlpha=Math.max(0,p.life/500);
+  ctx.fillStyle="#ffd166";
+
+  ctx.beginPath();
+  ctx.arc(p.x,p.y,4,0,Math.PI*2);
+  ctx.fill();
+
+  ctx.globalAlpha=1;
+ });
+}
+
+/* TOUCH AND MOUSE */
+
+function position(e){
+
+ const r=canvas.getBoundingClientRect();
+
+ return {
+  x:(e.clientX-r.left)/r.width*W,
+  y:(e.clientY-r.top)/r.height*H
+ };
+}
+
+canvas.addEventListener("pointerdown",e=>{
+
+ if(!active)return;
+
+ e.preventDefault();
+
+ try{
+  canvas.setPointerCapture(e.pointerId);
+ }catch(err){}
+
+ const p=position(e);
+
+ aim.x=p.x;
+ aim.y=p.y;
+
+ aiming=true;
+
+ beep(650);
+});
+
+canvas.addEventListener("pointermove",e=>{
+
+ if(!aiming)return;
+
+ const p=position(e);
+
+ aim.x=p.x;
+ aim.y=p.y;
+});
+
+canvas.addEventListener("pointerup",releaseShot);
+canvas.addEventListener("pointercancel",releaseShot);
+
+canvas.addEventListener("lostpointercapture",()=>{
+ if(aiming)releaseShot();
+});
+
+/* START LEVEL */
+
+function startLevel(){
+
+ clearTimeout(finishTimer);
+ clearTimeout(respawnTimer);
+ clearTimeout(toastTimer);
+
+ stopBackgroundMusic();
+ stopHitMusic();
+
+ killed=0;
+
+ goal=Math.min(
+  5+Math.floor((level-1)*.6),
+  15
+ );
+
+ mosquito=newMosquito();
+
+ particles=[];
+ firedLaser=null;
+ aiming=false;
+ active=true;
+
+ $("level").textContent=level;
+ $("score").textContent=score;
+ $("remaining").textContent=goal;
+
+ $("end").classList.add("hidden");
+ $("toast").classList.remove("show");
+
+ playBackgroundMusic();
+}
+
+/* GAME LOOP */
+
+function loop(t){
+
+ const dt=Math.min(40,t-last||16);
+
+ last=t;
+
+ if(active){
+  update(dt);
+ }
+
+ draw();
+
+ requestAnimationFrame(loop);
+}
+
+requestAnimationFrame(loop);
+
+/* BUTTONS */
+
+$("play").onclick=()=>{
+
+ level=1;
+ score=0;
+
+ $("start").classList.add("hidden");
+
+ startLevel();
+
+ beep(600);
+};
+
+$("next").onclick=()=>{
+
+ if(killed>=goal){
+
+  level=level>=20?1:level+1;
+
+  if(level===1){
+   score=0;
+  }
+ }
+
+ startLevel();
+};
+
+$("sound").onclick=()=>{
+
+ sound=!sound;
+
+ $("sound").textContent=sound?"🔊":"🔇";
+
+ if(sound){
+
+  beep(600);
+
+  if(mosquito&&active){
+   playBackgroundMusic();
+  }
+
+ }else{
+
+  stopBackgroundMusic();
+  stopHitMusic();
+ }
+};
+
+})();
+</script>
+
+</body>
+</html>
